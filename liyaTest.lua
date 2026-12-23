@@ -956,39 +956,27 @@ spawn(function()
 end)
 
 ---------------------
--- АТАКА: NET С ПЕРЕКЛЮЧЕНИЕМ НА КЛИК ПРИ ОТСУТСТВИИ УРОНА
+-- АТАКА: RegisterAttack + RegisterHit с hitId и комбо
 ---------------------
-local function AttackClickPosition(camera)
-    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-    for _, xScale in ipairs({0.8, 0.5, 0.2}) do
-        for _, yScale in ipairs({0.45, 0.25, 0.65}) do
-            local x, y = math.floor(camera.ViewportSize.X*xScale), math.floor(camera.ViewportSize.Y*yScale)
-            local blocked = false
-            if playerGui then
-                for _, gui in ipairs(playerGui:GetGuiObjectsAtPosition(x,y)) do
-                    if gui.Active or gui:IsA("GuiButton") or gui:IsA("TextBox") then blocked = true; break end
-                end
-            end
-            -- Окно может находиться в CoreGui, вне списка PlayerGui.
-            for _, panel in pairs({MainFrame, UI.Launcher}) do
-                if panel.Visible then
-                    local p, size = panel.AbsolutePosition, panel.AbsoluteSize
-                    if x >= p.X and x <= p.X+size.X and y >= p.Y and y <= p.Y+size.Y then blocked = true end
-                end
-            end
-            if not blocked then return x,y end
-        end
-    end
-end
-
-local AttackModule = { LastAttack = 0, LastError = 0 }
+local AttackModule = { LastAttack = 0, LastError = 0, Combo = 0 }
 
 function AttackModule:GetCombatCFrame(enemyModel, targetRoot, offset)
-    if self.InputMode and self.Enemy == enemyModel and self.Character == LocalPlayer.Character then
-        local position = ClampFlightCFrame(targetRoot.CFrame * CFrame.new(0,15, 0)).Position
-        return CFrame.lookAt(position, targetRoot.Position)
-    end
     return ClampFlightCFrame(targetRoot.CFrame * (offset or FarmOffset))
+end
+
+function AttackModule:InstallCapture(registerHit)
+    if self.Hooked then return end
+    if not (hookmetamethod and getnamecallmethod and checkcaller and newcclosure) then return end
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(object, ...)
+        if GuiAlive and not checkcaller() and getnamecallmethod() == "FireServer" and object == registerHit then
+            local args = table.pack(...)
+            if args[4] ~= nil then self.LastHitId = args[4]
+            elseif args.n == 1 and type(args[1]) == "string" then self.LastHitId = args[1] end
+        end
+        return old(object, ...)
+    end))
+    self.Hooked = true
 end
 
 function AttackModule:AttackEnemyModel(enemyModel, weaponName)
@@ -1012,80 +1000,33 @@ function AttackModule:AttackEnemyModel(enemyModel, weaponName)
         return false
     end
     if (root.Position - hrp.Position).Magnitude > 60 then return false end
-    if self.Target ~= hum or self.Character ~= char or self.Tool ~= tool then
-        self.Target, self.Character, self.Tool = hum, char, tool
-        self.Enemy = enemyModel
-        self.Health, self.LastDamage, self.InputMode = hum.Health, tick(), false
-    end
-    if hum.Health < self.Health then self.LastDamage = tick() end
-    self.Health = hum.Health
-    if not self.InputMode and tick() - self.LastDamage >= 3 then
-        self.InputMode = true
-        AddLog("Атака: 3 сек без снижения HP, подхожу вплотную и переключаюсь на клики ("..tool.Name..").")
-        self.LastDiagnostic = -math.huge
-    end
-    if self.InputMode and tick() - self.LastDamage >= 6 and tick() - (self.LastDiagnostic or -math.huge) >= 10 then
-        self.LastDiagnostic = tick()
-        local backpack = LocalPlayer:FindFirstChild("Backpack")
-        local names = {}
-        for _, container in pairs({char, backpack}) do
-            for _, item in ipairs(container:GetChildren()) do
-                if item:IsA("Tool") then table.insert(names, item.Name) end
-            end
-        end
-        local function combatState(name)
-            local value = char:GetAttribute(name)
-            local object = char:FindFirstChild(name)
-            if value ~= nil then return tostring(value) end
-            if object and object:IsA("ValueBase") then return tostring(object.Value) end
-            return object and object.ClassName or "нет"
-        end
-        AddLog(string.format("АТАКА ДИАГ: %s; цель=%s HP=%.0f; дистанция=%.1f dY=%.1f; Enabled=%s; состояние=%s; Sit=%s PlatformStand=%s; Stun=%s Busy=%s; слоты=%s",
-            tool.Name, enemyModel.Name, hum.Health, (root.Position - hrp.Position).Magnitude,
-            root.Position.Y - hrp.Position.Y, tostring(tool.Enabled), tostring(playerHum:GetState()),
-            tostring(playerHum.Sit), tostring(playerHum.PlatformStand),
-            combatState("Stun"), combatState("Busy"), table.concat(names, ", ")))
-    end
-    local interval = self.InputMode and 0.35 or 0.15
-    if tick() - self.LastAttack < interval then return false end
+    if tool.Name:find("Rod") or tool.Name:find("Microchip")
+        or tostring(tool.ToolTip):find("Fishing") or tostring(tool.ToolTip):find("Rod") then return false end
+    if tick() - self.LastAttack < 0.15 then return false end
     self.LastAttack = tick()
 
     local modules = ReplicatedStorage:FindFirstChild("Modules")
     local net = modules and modules:FindFirstChild("Net")
     local registerAttack = net and net:FindFirstChild("RE/RegisterAttack")
     local registerHit = net and net:FindFirstChild("RE/RegisterHit")
-    local useNet = not self.InputMode and registerAttack and registerAttack:IsA("RemoteEvent")
-        and registerHit and registerHit:IsA("RemoteEvent")
-    if not useNet then self.InputMode = true end
-    local camera = Workspace.CurrentCamera
-    if not useNet and not camera then return false end
-    local clickX, clickY
-    if not useNet then
-        clickX, clickY = AttackClickPosition(camera)
-        if not clickX then
-            if tick() - self.LastError > 3 then
-                self.LastError = tick()
-                AddLog("Атака: нет свободной области для клика. Сверни перекрывающее экран окно.")
-            end
-            return false
-        end
-    end
+    if not (registerAttack and registerAttack:IsA("RemoteEvent")
+        and registerHit and registerHit:IsA("RemoteEvent")) then return false end
+
     local ok, err = pcall(function()
-        if useNet then
-            registerAttack:FireServer(0)
-            registerHit:FireServer(hrp, {{enemyModel, hrp}})
-        else
-            VirtualInput:SendMouseButtonEvent(clickX, clickY, 0, true, game, 0)
-            task.wait(0.05)
+        self:InstallCapture(registerHit)
+        if not self.LastHitId then
+            if not self.CaptureStarted then self.CaptureStarted = tick() end
+            if tick() - self.CaptureStarted < 0.5 then return end
+            -- Запасной hitId из исходного модуля; сервер может его отклонить.
+            local id = tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
+            registerHit:FireServer(id)
+            self.LastHitId = id
+            AddLog("Атака: использую запасной hitId; ожидаю перехват игрового hitId.")
         end
+        self.Combo = (self.Combo % 4) + 1
+        registerAttack:FireServer(0.4, self.Combo)
+        registerHit:FireServer(hrp, {}, nil, self.LastHitId)
     end)
-    if not useNet then
-        -- Кнопка отпускается также при паузе или ошибке во время клика.
-        local released, releaseErr = pcall(function() VirtualInput:SendMouseButtonEvent(clickX, clickY, 0, false, game, 0) end)
-        if ok and not released then ok, err = false, releaseErr end
-    elseif not ok then
-        self.InputMode = true
-    end
     if not ok and tick() - self.LastError > 3 then
         self.LastError = tick()
         AddLog("Ошибка атаки: "..tostring(err))
