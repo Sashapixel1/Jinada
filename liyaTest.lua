@@ -336,7 +336,7 @@ local TushitaQ2MaxMobDistance = 2000
 
 -- Tushita Q3 (Cake Queen + HeavenlyDimension)
 local CakeQueenIsland = CFrame.new(-709.3132934570312, 381.6005859375, -11011.396484375)
-local CakeQueenOffset = CFrame.new(0, 15, -3)
+local CakeQueenOffset = CFrame.new(0, 8, 0)
 
 -- Финальный этап CDK после шести фрагментов.
 local CDKPrepPos = CFrame.new(-12389.3994, 603.632812, -6596.36475)
