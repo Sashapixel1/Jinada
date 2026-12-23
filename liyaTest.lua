@@ -979,12 +979,37 @@ function AttackModule:InstallCapture(registerHit)
     self.Hooked = true
 end
 
+function AttackModule:SetupHitId(registerHit, char, playerHum, tool)
+    self:InstallCapture(registerHit)
+    if self.PreparedCharacter == char then return end
+    if self.PreparedCharacter then self.LastHitId = nil end
+    self.Preparing = true
+    local ok, err = pcall(function()
+        playerHum:UnequipTools()
+        task.wait(0.15)
+        if not GuiAlive or not AutoCDK or StopTween or LocalPlayer.Character ~= char then return end
+        playerHum:EquipTool(tool)
+        task.wait(0.5)
+        if not GuiAlive or not AutoCDK or StopTween or LocalPlayer.Character ~= char then return end
+        if not self.LastHitId then
+            local id = tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
+            registerHit:FireServer(id)
+            self.LastHitId = id
+            AddLog("Атака: использую запасной hitId; ожидаю перехват игрового hitId.")
+        end
+        self.PreparedCharacter = char
+    end)
+    self.Preparing = false
+    if not ok then error(err) end
+end
+
 function AttackModule:AttackEnemyModel(enemyModel, weaponName)
-    if not AutoCDK or StopTween or not enemyModel or not enemyModel.Parent then return false end
+    if not AutoCDK or StopTween or self.Preparing or not enemyModel or not enemyModel.Parent then return false end
     local char = LocalPlayer.Character
     local playerHum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and char:FindFirstChild("HumanoidRootPart")
-    local hrp = enemyModel:FindFirstChild("HumanoidRootPart")
+    local hrp = enemyModel:FindFirstChild("HumanoidRootPart") or enemyModel.PrimaryPart
+        or enemyModel:FindFirstChildWhichIsA("BasePart")
     local hum = enemyModel:FindFirstChildOfClass("Humanoid")
     local tool = char and char:FindFirstChildOfClass("Tool")
     if weaponName and char then
@@ -1012,26 +1037,23 @@ function AttackModule:AttackEnemyModel(enemyModel, weaponName)
     if not (registerAttack and registerAttack:IsA("RemoteEvent")
         and registerHit and registerHit:IsA("RemoteEvent")) then return false end
 
+    local sent = false
     local ok, err = pcall(function()
-        self:InstallCapture(registerHit)
-        if not self.LastHitId then
-            if not self.CaptureStarted then self.CaptureStarted = tick() end
-            if tick() - self.CaptureStarted < 0.5 then return end
-            -- Запасной hitId из исходного модуля; сервер может его отклонить.
-            local id = tostring(LocalPlayer.UserId):sub(2, 4) .. tostring(coroutine.running()):sub(11, 15)
-            registerHit:FireServer(id)
-            self.LastHitId = id
-            AddLog("Атака: использую запасной hitId; ожидаю перехват игрового hitId.")
-        end
+        self:SetupHitId(registerHit, char, playerHum, tool)
+        if not GuiAlive or not AutoCDK or StopTween or LocalPlayer.Character ~= char
+            or tool.Parent ~= char or not enemyModel.Parent or hum.Health <= 0
+            or playerHum.Health <= 0 or (root.Position - hrp.Position).Magnitude > 60 then return end
         self.Combo = (self.Combo % 4) + 1
         registerAttack:FireServer(0.4, self.Combo)
         registerHit:FireServer(hrp, {}, nil, self.LastHitId)
+        self.LastAttack = tick()
+        sent = true
     end)
     if not ok and tick() - self.LastError > 3 then
         self.LastError = tick()
         AddLog("Ошибка атаки: "..tostring(err))
     end
-    return ok
+    return ok and sent
 end
 
 ---------------------
