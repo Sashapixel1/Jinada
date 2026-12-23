@@ -985,7 +985,7 @@ local AttackModule = { LastAttack = 0, LastError = 0 }
 
 function AttackModule:GetCombatCFrame(enemyModel, targetRoot, offset)
     if self.InputMode and self.Enemy == enemyModel and self.Character == LocalPlayer.Character then
-        local position = ClampFlightCFrame(targetRoot.CFrame * CFrame.new(0,4,-10)).Position
+        local position = ClampFlightCFrame(targetRoot.CFrame * CFrame.new(0,4,-15)).Position
         return CFrame.lookAt(position, targetRoot.Position)
     end
     return ClampFlightCFrame(targetRoot.CFrame * (offset or FarmOffset))
