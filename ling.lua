@@ -17,7 +17,7 @@ print("[AutoCDK] safe-start v2: loading")
 ---------------------
 -- НАСТРОЙКИ
 ---------------------
-local WeaponName         = "Godhuman"       -- чем бить мобов
+local WeaponName         = "Godhuman"       -- предпочитаемый стиль; иначе доступный Tool с ToolTip == "Melee"
 local SwordYamaName      = "Yama"
 local SwordTushitaName   = "Tushita"
 local SwordCDKName       = "Cursed Dual Katana"
@@ -956,47 +956,134 @@ spawn(function()
 end)
 
 ---------------------
--- АТАКА: NET С ПЕРЕКЛЮЧЕНИЕМ НА КЛИК ПРИ ОТСУТСТВИИ УРОНА
+-- АТАКА: RegisterAttack + RegisterHit с hitId и комбо
 ---------------------
-local function AttackClickPosition(camera)
-    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
-    for _, xScale in ipairs({0.8, 0.5, 0.2}) do
-        for _, yScale in ipairs({0.45, 0.25, 0.65}) do
-            local x, y = math.floor(camera.ViewportSize.X*xScale), math.floor(camera.ViewportSize.Y*yScale)
-            local blocked = false
-            if playerGui then
-                for _, gui in ipairs(playerGui:GetGuiObjectsAtPosition(x,y)) do
-                    if gui.Active or gui:IsA("GuiButton") or gui:IsA("TextBox") then blocked = true; break end
-                end
+local function GetFarmWeaponName()
+    local char = LocalPlayer.Character
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    local fallback
+    for _, container in pairs({char, backpack}) do
+        for _, tool in ipairs(container:GetChildren()) do
+            if tool:IsA("Tool") and tool.ToolTip == "Melee" then
+                if string.lower(tool.Name) == string.lower(WeaponName) then return tool.Name end
+                fallback = fallback or tool.Name
             end
-            -- Окно может находиться в CoreGui, вне списка PlayerGui.
-            for _, panel in pairs({MainFrame, UI.Launcher}) do
-                if panel.Visible then
-                    local p, size = panel.AbsolutePosition, panel.AbsoluteSize
-                    if x >= p.X and x <= p.X+size.X and y >= p.Y and y <= p.Y+size.Y then blocked = true end
-                end
-            end
-            if not blocked then return x,y end
         end
     end
+    return fallback
 end
 
-local AttackModule = { LastAttack = 0, LastError = 0 }
+local AttackModule = { LastAttack = 0, LastError = 0, _combo = 0 }
 
 function AttackModule:GetCombatCFrame(enemyModel, targetRoot, offset)
-    if self.InputMode and self.Enemy == enemyModel and self.Character == LocalPlayer.Character then
-        local position = ClampFlightCFrame(targetRoot.CFrame * CFrame.new(0,4,-4)).Position
-        return CFrame.lookAt(position, targetRoot.Position)
-    end
     return ClampFlightCFrame(targetRoot.CFrame * (offset or FarmOffset))
 end
 
+do
+local M, LP, RS = AttackModule, LocalPlayer, ReplicatedStorage
+M._core = {
+    info = function(...) AddLog("Атака: " .. table.concat({...}, " ")) end,
+    warn = function(...) AddLog("Атака: " .. table.concat({...}, " ")) end,
+}
+local function net()
+    local mods = RS:FindFirstChild("Modules")
+    local n = mods and mods:FindFirstChild("Net")
+    if not n then return end
+    return n:FindFirstChild("RE/RegisterAttack"), n:FindFirstChild("RE/RegisterHit")
+end
+local function isFishingRod(t)
+    if not t then return false end
+    local tip = t.ToolTip
+    return (tip and (tostring(tip):find("Fishing") or tostring(tip):find("Rod"))) or t.Name:find("Rod") ~= nil
+end
+-- A fishing rod hijacks the RegisterAttack hook, so hits never land: unequip it before attacking.
+local function ensureNotRod()
+    local ch = LP.Character
+    local eq = ch and ch:FindFirstChildOfClass("Tool")
+    if eq and isFishingRod(eq) then
+        local hum = ch:FindFirstChildOfClass("Humanoid")
+        if hum then pcall(function() hum:UnequipTools() end) end
+    end
+end
+
+-- Steal a valid hitId from the game's own RegisterHit call. A forged id is rejected on fresh
+-- accounts, so we hook __namecall and read the real one the client sends.
+function M.installCapture()
+    if M._hooked then return end
+    if not (hookmetamethod and getnamecallmethod and checkcaller and newcclosure) then
+        if M._core then M._core.warn("no hook API: hitId capture unavailable") end
+        return
+    end
+    local _, RegisterHit = net()
+    M._capturing = true
+    local old
+    old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        if GuiAlive and M._capturing and not checkcaller() and getnamecallmethod() == "FireServer" and self == RegisterHit then
+            local a = table.pack(...)
+            if a[4] ~= nil then M.lastHitId = a[4]
+            elseif a.n == 1 and type(a[1]) == "string" then M.lastHitId = a[1] end
+        end
+        return old(self, ...)
+    end))
+    M._hooked = true
+end
+
+local function isRaidChip(t) return t.Name:find("Microchip") ~= nil end
+local function reequipWeapon()
+    local ch = LP.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    local tool = ch:FindFirstChildOfClass("Tool")
+    if tool and (isFishingRod(tool) or isRaidChip(tool)) then tool = nil end
+    if not tool then
+        local bp = LP:FindFirstChild("Backpack")
+        if bp then for _, t in ipairs(bp:GetChildren()) do
+            if t:IsA("Tool") and not isFishingRod(t) and not isRaidChip(t) then tool = t; break end
+        end end
+    end
+    if tool then
+        pcall(function() hum:UnequipTools() end)
+        task.wait(0.15)
+        pcall(function() hum:EquipTool(tool) end)
+    end
+end
+function M.setupHitId()
+    M.installCapture()
+    M.SetupThread = task.spawn(function()
+        local character = LP.Character
+        ensureNotRod()
+        reequipWeapon()
+        task.wait(0.5)
+        if not GuiAlive or not AutoCDK or LP.Character ~= character then return end
+        if M.lastHitId then
+            if M._core then M._core.info("hitId captured", tostring(M.lastHitId)) end
+            return
+        end
+        if M._core then M._core.warn("hitId не получен; резервная генерация отключена.") end
+    end)
+end
+
+function M.attackOnce(enemy)
+    ensureNotRod()
+    local RegisterAttack, RegisterHit = net()
+    if not (RegisterAttack and RegisterHit and enemy) then return end
+    local part = enemy:FindFirstChild("HumanoidRootPart") or enemy.PrimaryPart
+        or enemy:FindFirstChildWhichIsA("BasePart")
+    if not part then return end
+    M._combo = (M._combo % 4) + 1
+    RegisterAttack:FireServer(0.4, M._combo)
+    RegisterHit:FireServer(part, {}, nil, M.lastHitId)   -- 4th arg = captured hitId; without it the hit is ignored
+end
+
+end
+
 function AttackModule:AttackEnemyModel(enemyModel, weaponName)
-    if not AutoCDK or StopTween or not enemyModel or not enemyModel.Parent then return false end
+    if not GuiAlive or not AutoCDK or StopTween or not enemyModel or not enemyModel.Parent then return false end
     local char = LocalPlayer.Character
     local playerHum = char and char:FindFirstChildOfClass("Humanoid")
     local root = char and char:FindFirstChild("HumanoidRootPart")
-    local hrp = enemyModel:FindFirstChild("HumanoidRootPart")
+    local hrp = enemyModel:FindFirstChild("HumanoidRootPart") or enemyModel.PrimaryPart
+        or enemyModel:FindFirstChildWhichIsA("BasePart")
     local hum = enemyModel:FindFirstChildOfClass("Humanoid")
     local tool = char and char:FindFirstChildOfClass("Tool")
     if weaponName and char then
@@ -1012,85 +1099,34 @@ function AttackModule:AttackEnemyModel(enemyModel, weaponName)
         return false
     end
     if (root.Position - hrp.Position).Magnitude > 60 then return false end
-    if self.Target ~= hum or self.Character ~= char or self.Tool ~= tool then
-        self.Target, self.Character, self.Tool = hum, char, tool
-        self.Enemy = enemyModel
-        self.Health, self.LastDamage, self.InputMode = hum.Health, tick(), false
-    end
-    if hum.Health < self.Health then self.LastDamage = tick() end
-    self.Health = hum.Health
-    if not self.InputMode and tick() - self.LastDamage >= 3 then
-        self.InputMode = true
-        AddLog("Атака: 3 сек без снижения HP, подхожу вплотную и переключаюсь на клики ("..tool.Name..").")
-        self.LastDiagnostic = -math.huge
-    end
-    if self.InputMode and tick() - self.LastDamage >= 6 and tick() - (self.LastDiagnostic or -math.huge) >= 10 then
-        self.LastDiagnostic = tick()
-        local backpack = LocalPlayer:FindFirstChild("Backpack")
-        local names = {}
-        for _, container in pairs({char, backpack}) do
-            for _, item in ipairs(container:GetChildren()) do
-                if item:IsA("Tool") then table.insert(names, item.Name) end
-            end
-        end
-        local function combatState(name)
-            local value = char:GetAttribute(name)
-            local object = char:FindFirstChild(name)
-            if value ~= nil then return tostring(value) end
-            if object and object:IsA("ValueBase") then return tostring(object.Value) end
-            return object and object.ClassName or "нет"
-        end
-        AddLog(string.format("АТАКА ДИАГ: %s; цель=%s HP=%.0f; дистанция=%.1f dY=%.1f; Enabled=%s; состояние=%s; Sit=%s PlatformStand=%s; Stun=%s Busy=%s; слоты=%s",
-            tool.Name, enemyModel.Name, hum.Health, (root.Position - hrp.Position).Magnitude,
-            root.Position.Y - hrp.Position.Y, tostring(tool.Enabled), tostring(playerHum:GetState()),
-            tostring(playerHum.Sit), tostring(playerHum.PlatformStand),
-            combatState("Stun"), combatState("Busy"), table.concat(names, ", ")))
-    end
-    local interval = self.InputMode and 0.35 or 0.15
-    if tick() - self.LastAttack < interval then return false end
-    self.LastAttack = tick()
+    if tool.Name:find("Rod") or tool.Name:find("Microchip")
+        or tostring(tool.ToolTip):find("Fishing") or tostring(tool.ToolTip):find("Rod") then return false end
 
-    local modules = ReplicatedStorage:FindFirstChild("Modules")
-    local net = modules and modules:FindFirstChild("Net")
-    local registerAttack = net and net:FindFirstChild("RE/RegisterAttack")
-    local registerHit = net and net:FindFirstChild("RE/RegisterHit")
-    local useNet = not self.InputMode and registerAttack and registerAttack:IsA("RemoteEvent")
-        and registerHit and registerHit:IsA("RemoteEvent")
-    if not useNet then self.InputMode = true end
-    local camera = Workspace.CurrentCamera
-    if not useNet and not camera then return false end
-    local clickX, clickY
-    if not useNet then
-        clickX, clickY = AttackClickPosition(camera)
-        if not clickX then
-            if tick() - self.LastError > 3 then
-                self.LastError = tick()
-                AddLog("Атака: нет свободной области для клика. Сверни перекрывающее экран окно.")
-            end
+    local ok, result = pcall(function()
+        if self.SetupCharacter ~= char then
+            if self.SetupThread then pcall(task.cancel, self.SetupThread) end
+            self.lastHitId = nil
+            self.ReadyAt = tick() + 0.7
+            self.setupHitId()
+            self.SetupCharacter = char
             return false
         end
-    end
-    local ok, err = pcall(function()
-        if useNet then
-            registerAttack:FireServer(0)
-            registerHit:FireServer(hrp, {{enemyModel, hrp}})
-        else
-            VirtualInput:SendMouseButtonEvent(clickX, clickY, 0, true, game, 0)
-            task.wait(0.05)
+        -- Как в рабочем Farm Bones: готовим hitId отдельно и ждём перед первым ударом.
+        if tick() < self.ReadyAt or tick() - self.LastAttack < 0.15 then return false end
+        local modules = ReplicatedStorage:FindFirstChild("Modules")
+        local net = modules and modules:FindFirstChild("Net")
+        if not (net and net:FindFirstChild("RE/RegisterAttack") and net:FindFirstChild("RE/RegisterHit")) then
+            return false
         end
+        self.attackOnce(enemyModel)
+        self.LastAttack = tick()
+        return true
     end)
-    if not useNet then
-        -- Кнопка отпускается также при паузе или ошибке во время клика.
-        local released, releaseErr = pcall(function() VirtualInput:SendMouseButtonEvent(clickX, clickY, 0, false, game, 0) end)
-        if ok and not released then ok, err = false, releaseErr end
-    elseif not ok then
-        self.InputMode = true
-    end
     if not ok and tick() - self.LastError > 3 then
         self.LastError = tick()
-        AddLog("Ошибка атаки: "..tostring(err))
+        AddLog("Ошибка атаки: "..tostring(result))
     end
-    return ok
+    return ok and result
 end
 
 ---------------------
@@ -1109,6 +1145,7 @@ end
 local lastEquipFailLog = 0
 
 local function IsToolEquipped(name)
+    if not name then return false end
     local char = LocalPlayer.Character
     if not char then return false end
     for _, obj in ipairs(char:GetChildren()) do
@@ -1120,6 +1157,13 @@ local function IsToolEquipped(name)
 end
 
 local function EquipToolByName(name)
+    if not name then
+        if tick() - lastEquipFailLog > 3 then
+            AddLog("⚠️ Не найден боевой стиль (Melee) в персонаже или рюкзаке.")
+            lastEquipFailLog = tick()
+        end
+        return
+    end
     if IsToolEquipped(name) then return end
 
     local p   = LocalPlayer
@@ -1688,7 +1732,7 @@ local function FightMobForWeapon(target, weaponName, label)
             AutoHaki()
             -- После достижения порога больше не возвращаемся к стилю даже при регенерации.
             if hum.MaxHealth > 0 and hum.Health <= hum.MaxHealth * MasteryFinishHealth then finishing = true end
-            local attackWeapon = finishing and weaponName or WeaponName
+            local attackWeapon = finishing and weaponName or GetFarmWeaponName()
             local swordReady = EnsureSwordAvailable(weaponName)
             if swordReady then EquipToolByName(attackWeapon) end
 
@@ -1904,11 +1948,11 @@ local function YamaQuest2Tick()
             end
 
             AutoHaki()
-            EquipToolByName(WeaponName)
+            EquipToolByName(GetFarmWeaponName())
 
             if tick() - lastAttack > 0.15 then
                 if dist <= 60 then watch.Armed = true end
-                AttackModule:AttackEnemyModel(target, WeaponName)
+                AttackModule:AttackEnemyModel(target, GetFarmWeaponName())
                 watch.ConfirmDeath()
                 lastAttack = tick()
             end
@@ -2096,7 +2140,7 @@ local function FarmBonesOnceYama3()
             end)
 
             AutoHaki()
-            EquipToolByName(WeaponName)
+            EquipToolByName(GetFarmWeaponName())
 
             if tick() - lastAttack > 0.15 then
                 AttackModule:AttackEnemyModel(target)
@@ -2248,7 +2292,7 @@ local function FarmHellMobsOnce()
                     end)
 
                     AutoHaki()
-                    EquipToolByName(WeaponName)
+                    EquipToolByName(GetFarmWeaponName())
                     AttackModule:AttackEnemyModel(v)
 
                     RunService.Heartbeat:Wait()
@@ -2268,7 +2312,7 @@ local function HandleHellDimensionYama3()
         local af = GetCountMaterials("Alucard Fragment")
         return AutoCDK and AutoYama3 and GuiAlive and not StopTween
             and LocalPlayer.Character == character and hum and hum.Health > 0
-            and hd.Parent == map and (not af or af < 3)
+            and hd.Parent == map and (not af or af < 6)
     end
     local function tryExit()
         local exit = hd:FindFirstChild("Exit")
@@ -2286,7 +2330,7 @@ local function HandleHellDimensionYama3()
             if torch then
                 AddLog("Yama3 Hell: Torch"..index.." -> E на 3 сек; жду волну до 5 сек.")
                 local appeared, reason = LightDimensionTorch(hd, torch,
-                    function() return AutoYama3 end, IsHellMob, 3, nil, 5)
+                    function() return AutoYama3 end, IsHellMob, 6, nil, 5)
                 if not appeared and reason ~= "timeout" then return end
                 if appeared then FarmHellMobsOnce() end
                 if reason == "timeout" and not retrying then
@@ -2692,7 +2736,7 @@ local function TushitaQuest2Tick()
             end
 
             AutoHaki()
-            EquipToolByName(WeaponName)
+            EquipToolByName(GetFarmWeaponName())
 
             if tick() - lastAttack > 0.15 then
                 AttackModule:AttackEnemyModel(target)
@@ -2772,7 +2816,7 @@ local function FightMobSimple(target, label, offsetCF)
             end
 
             AutoHaki()
-            EquipToolByName(WeaponName)
+            EquipToolByName(GetFarmWeaponName())
             if tick() - lastAttack > 0.15 then
                 AttackModule:AttackEnemyModel(target)
                 lastAttack = tick()
