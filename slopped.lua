@@ -943,7 +943,7 @@ function AttackModule:GetCombatCFrame(enemyModel, targetRoot, offset)
         if hrp then return hrp.CFrame end
     end
     local useOffset = offset or FarmOffset
-    if not self.lastHitId then useOffset = M1CloseOffset end
+    if not self.realHitId then useOffset = M1CloseOffset end
     return ClampFlightCFrame(targetRoot.CFrame * useOffset)
 end
 
@@ -1003,6 +1003,7 @@ function M.installCapture()
             end
             if captured and captured ~= M.lastHitId then
                 M.lastHitId = captured
+                M.realHitId = captured
                 M.hitIdSource = "capture"
                 UI.CurrentHitId = captured
                 if M._core then M._core.info("hitId перехвачен из игры:", tostring(captured)) end
@@ -1057,6 +1058,9 @@ function M.aimAt(targetRoot)
 end
 
 function M.m1Click()
+    local gui = UI.ScreenGui
+    local wasEnabled = gui and gui.Enabled
+    if gui then gui.Enabled = false end
     local cam = Workspace.CurrentCamera
     local view = cam and cam.ViewportSize or Vector2.new(1280, 720)
     local cx, cy = view.X / 2, view.Y / 2
@@ -1074,6 +1078,7 @@ function M.m1Click()
     local ch = LP.Character
     local tool = ch and ch:FindFirstChildOfClass("Tool")
     if tool then pcall(function() tool:Activate() end) end
+    if gui then gui.Enabled = wasEnabled end
 end
 
 function M.attackOnce(enemy)
@@ -1087,14 +1092,21 @@ function M.attackOnce(enemy)
     -- логируем изменение HP цели (видно, идёт ли урон)
     local ehum = enemy:FindFirstChildOfClass("Humanoid")
     if ehum then
-        if enemy ~= M._watchTarget or ehum.Health ~= M._watchHealth then
-            if M._watchTarget == enemy and M._watchHealth ~= nil and ehum.Health < M._watchHealth then
-                local dmg = M._watchHealth - ehum.Health
-                AddLogThrottled("dmg", 1.5,
-                    string.format("Урон: -%d HP (осталось %d) цель=%s",
-                        math.floor(dmg), math.floor(ehum.Health), tostring(enemy.Name)))
+        if enemy ~= M._watchTarget then
+            M._watchTarget, M._watchHealth, M._lastDamageAt = enemy, ehum.Health, tick()
+        elseif ehum.Health ~= M._watchHealth then
+            if ehum.Health < M._watchHealth then
+                M._lastDamageAt = tick()
+                AddLogThrottled("dmg", 1.5, string.format(
+                    "Урон: -%d HP (осталось %d) цель=%s",
+                    math.floor(M._watchHealth - ehum.Health), math.floor(ehum.Health), tostring(enemy.Name)))
             end
-            M._watchTarget, M._watchHealth = enemy, ehum.Health
+            M._watchHealth = ehum.Health
+        elseif M.realHitId and tick() - (M._lastDamageAt or 0) > 6 then
+            AddLog("Атака: 6с без урона — сбрасываю перехваченный hitId, возвращаюсь к M1/fallback")
+            M.realHitId = nil
+            M.lastHitId = nil
+            M._lastDamageAt = tick()
         end
     end
 
@@ -1131,12 +1143,22 @@ function M.attackOnce(enemy)
             end
         end
     else
-        -- нет настоящего id — бьём реальным M1 (это и должно породить RegisterHit от игры)
-        if tick() - (M._lastM1At or 0) >= M1FallbackInterval then
-            M._lastM1At = tick()
-            M.aimAt(part)
-            M.m1Click()
-        end
+        -- старый рабочий путь: сгенерировать fallback-id и отправить
+        local fallback = string.format("%s%04x%04x", tostring(LP.UserId):sub(2, 4),
+            math.random(0, 0xFFFF), math.random(0, 0xFFFF))
+        pcall(function() RegisterHit:FireServer(fallback) end)
+        M.lastHitId = fallback
+        M.hitIdSource = "fallback"
+        UI.CurrentHitId = fallback
+        RegisterAttack:FireServer(0.4, M._combo)
+        RegisterHit:FireServer(part, {}, nil, fallback)
+    end
+
+    -- M1-фолбэк: пока нет НАСТОЯЩЕГО (пойманного) hitId — кликаем в упор
+    if not M.realHitId and tick() - (M._lastM1At or 0) >= M1FallbackInterval then
+        M._lastM1At = tick()
+        M.aimAt(part)
+        M.m1Click()
     end
 end
 
@@ -1352,6 +1374,7 @@ TrackConnection(LocalPlayer.CharacterAdded:Connect(function(char)
     StopTween     = not AutoCDK
     RespawnGraceUntil = tick() + 3
     AttackModule.lastHitId = nil
+    AttackModule.realHitId = nil
     AttackModule._loggedHitId = nil
     AttackModule._watchTarget, AttackModule._watchHealth = nil, nil
     AddLog("Персонаж возрождён, HRP обновлён; пауза 3с.")
