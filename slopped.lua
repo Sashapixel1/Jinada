@@ -19,7 +19,7 @@ local MasteryTarget      = 350
 
 local TeleportSpeed      = 150
 local MinFlightHeight    = 3
-local MasteryFinishHealth = 0.20
+local MasteryFinishHealth = 0.30
 local SoulReaperFlight = {Speed = 90, Direct = true, MaxSegmentDistance = math.huge}
 local HellDimensionFlight = {Speed = 90, Direct = true, MaxSegmentDistance = 120, PauseBetweenSegments = 0.2}
 local Yama2PatrolFlight = {Speed = 90, CruiseHeight = 120, Clearance = 40,
