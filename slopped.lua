@@ -990,16 +990,16 @@ function M.installCapture()
     M._capturing = true
     local old
     old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+        local args = table.pack(...)
         pcall(function()
             if not GuiAlive or not M._capturing then return end
             if checkcaller() then return end
             if getnamecallmethod() ~= "FireServer" then return end
             if typeof(self) ~= "Instance" or not self:IsA("RemoteEvent") then return end
             if not (self == RegisterHit or tostring(self.Name):find("RegisterHit", 1, true)) then return end
-            local a = table.pack(...)
             local captured
-            for i = 1, a.n do
-                if type(a[i]) == "string" and a[i] ~= "" then captured = a[i]; break end
+            for i = 1, args.n do
+                if type(args[i]) == "string" and args[i] ~= "" then captured = args[i]; break end
             end
             if captured and captured ~= M.lastHitId then
                 M.lastHitId = captured
