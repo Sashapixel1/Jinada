@@ -174,10 +174,14 @@ loadBtn.MouseButton1Click:Connect(function()
     if loading then return end
     loading = true
     loadBtn.Text = "… ЗАГРУЗКА"
-    setStatus("Загрузка LORE (≈545 КБ)…", COL.accent2)
+    setStatus("PlaceId " .. tostring(game.PlaceId) .. " · загрузка LORE…", COL.accent2)
     task.spawn(function()
         local ok, err = pcall(function()
             local src = game:HttpGet(LORE_URL, true)
+            -- fix: LORE сам кикает ("Do not Support, Please wait..."), если PlaceId не из 3 мест Blox Fruits
+            src = src:gsub(
+                'else%s+game:GetService%("Players"%)%.LocalPlayer:Kick%("Do not Support, Please wait%.%.%."%)',
+                'else World1 = true')
             loadstring(src)()
         end)
         loading = false
