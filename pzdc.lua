@@ -26,6 +26,8 @@
         before re-targeting (was: teleport to the same killer again = die loop).
       * logDebug/logWarn now work: set getgenv().BananaDebug = true before
         running to see "[BANANA] ..." logs in the console.
+      * skipFruitWait = true in getgenv().config -> the start gate does not wait
+        for T-Rex/Gas/Dragon/Kitsune/Pain/Blade fruit (works with any fruit).
       * API is exported: getgenv().BananaBounty = {start, stop, hop, restart,
         toggleUI, setAttackSpeed, ...}  -> e.g. getgenv().BananaBounty.stop()
 ]]
@@ -5699,7 +5701,7 @@ if v653 then
             task.spawn(function()
                 pcall(loadTempleOfTime)
 
-                if not isAutoEatFruitMatch(devilFruitValue.Value or "") then
+                if not (getgenv().config or {}).skipFruitWait and not isAutoEatFruitMatch(devilFruitValue.Value or "") then
                     repeat
                         task.wait(0.05)
                         local v1239 = devilFruitValue.Value or ""
@@ -8702,7 +8704,7 @@ end
 task.spawn(function()
     pcall(loadTempleOfTime)
 
-    if not isAutoEatFruitMatch(devilFruitValue.Value or "") then
+    if not (getgenv().config or {}).skipFruitWait and not isAutoEatFruitMatch(devilFruitValue.Value or "") then
         repeat
             task.wait(0.05)
             local v1795 = devilFruitValue.Value or ""
