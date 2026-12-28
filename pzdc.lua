@@ -15,6 +15,19 @@
         disableNoclip / cleanupStub1 / cleanupStub2).
     Usage: execute in any Roblox executor (Blox Fruits). No key needed.
     Requires: syn.request or http_request/request (HTTP for webhook + servers).
+
+    ANTI-DEATH PATCHES (banan_clean2):
+      * config.mode is forced to 1 (mode 2/3 = "die & respawn" self-kill loop:
+        the script did Humanoid.Health = 0 every 0.2s), and that loop is
+        disabled with `if false then`.
+      * the anti-fall Heartbeat guard is enabled always (was: only when not
+        hunting) so noclip / teleports cannot drop you below the map.
+      * on CharacterAdded the player who killed you is added to the blacklist
+        before re-targeting (was: teleport to the same killer again = die loop).
+      * logDebug/logWarn now work: set getgenv().BananaDebug = true before
+        running to see "[BANANA] ..." logs in the console.
+      * API is exported: getgenv().BananaBounty = {start, stop, hop, restart,
+        toggleUI, setAttackSpeed, ...}  -> e.g. getgenv().BananaBounty.stop()
 ]]
 -- This file was deobfuscated by Nexus Deobfuscator | https://discord.gg/FxB7RpF4vn
 while true do
@@ -1265,6 +1278,8 @@ local httpService = game:GetService("HttpService")
 local playersService = game:GetService("Players")
 getgenv().config = getgenv().config or getgenv().tmconfig or {team = "Pirates", hpTimeout = 15, targetTimeout = 20, lowHealth = 4000, safeHealth = 4500, blackScreen = false, useSkill = false, equipPaleScarf = false, webhookurl = "", webhookEnable = false, webhookSendMinutes = 5, attackSpeed = 0.001, mode = 1, sea = 3, region = "Singapore", trans = false, bltween = true, bpsit = true, autoEatFruit = false, autoEatFruitNames = "", boostfps = false, autoV4 = false}
 getgenv().config.speedcf = 1e-09
+-- [patch] force normal mode: mode 2/3 = "die & respawn" self-kill loop
+getgenv().config.mode = 1
 
 local function isDefaultAutoEatFruit(v327)
     if type(v327) ~= "string" or v327 == "" then
@@ -1324,12 +1339,14 @@ local function isAutoEatFruitMatch(v334)
     return v338
 end
 
-local function logDebug()
-
+local function logDebug(...)
+    if getgenv().BananaDebug then
+        print("[BANANA]", ...)
+    end
 end
 
-local function logWarn()
-
+local function logWarn(...)
+    warn("[BANANA]", ...)
 end
 
 local httpPostFn = http_request or request or HttpPost or syn.request
@@ -1807,7 +1824,7 @@ end
 
 local isHunting = false -- declared before first use (Heartbeat guard below reads it)
 runService.Heartbeat:Connect(function()
-    if not isHunting then
+    if true then -- [patch] anti-fall guard always on (was: only when not hunting)
         local v413 = workspace:FindFirstChild("Characters")
         local v414 = v413 and v413:FindFirstChild(localPlayer.Name) or localPlayer.Character
         local v415 = v414 and v414:FindFirstChild("HumanoidRootPart")
@@ -5128,7 +5145,7 @@ if v653 then
 
                                     if v1177 then
                                         if not (v1177.Health <= 0 and v1175 ~= 2) then
-                                            if not (v1175 ~= 2 or v464) then
+                                            if false then -- [patch] self-kill loop (mode 2) disabled
                                                 v464 = true
                                                 task.spawn(function()
                                                     while isHunting and getConfig("mode", 1) == 2 do
@@ -5629,6 +5646,9 @@ if v653 then
                 cleanupStub2()
                 cleanupStub1()
                 clearTargetState()
+                if isHunting and currentTargetName then
+                    addToBlacklist(currentTargetName) -- [patch] do not teleport to the same killer after respawn
+                end
                 noclipEnabled = false
                 enableNoclip()
 
@@ -5991,7 +6011,7 @@ if v653 then
                     task.wait(0.15)
                 end
             end)
-            return {start = startHunting, stop = stopHunting, hop = serverHop, restart = function()
+            local api = {start = startHunting, stop = stopHunting, hop = serverHop, restart = function()
                 stopHunting()
                 task.wait(0.5)
                 startHunting()
@@ -8128,7 +8148,7 @@ function startMainLoop()
 
                         if v1733 then
                             if not (v1733.Health <= 0 and v1731 ~= 2) then
-                                if not (v1731 ~= 2 or v464) then
+                                if false then -- [patch] self-kill loop (mode 2) disabled
                                     v464 = true
                                     task.spawn(function()
                                         while isHunting and getConfig("mode", 1) == 2 do
@@ -8629,6 +8649,9 @@ localPlayer.CharacterAdded:Connect(function()
     cleanupStub2()
     cleanupStub1()
     clearTargetState()
+    if isHunting and currentTargetName then
+        addToBlacklist(currentTargetName) -- [patch] do not teleport to the same killer after respawn
+    end
     noclipEnabled = false
     enableNoclip()
 
@@ -8993,7 +9016,7 @@ task.spawn(function()
     end
 end)
 
-return {start = startHunting, stop = stopHunting, hop = serverHop, restart = function()
+local api = {start = startHunting, stop = stopHunting, hop = serverHop, restart = function()
     stopHunting()
     task.wait(0.5)
     startHunting()
@@ -9056,3 +9079,5 @@ end, upgradeFruit = autoUpgradeDevilFruit, toggleUI = function()
         showHud()
     end
 end}
+getgenv().BananaBounty = api
+return api
