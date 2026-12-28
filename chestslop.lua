@@ -1,27 +1,20 @@
 --[[
-    Blox Fruits — Chest Farm v2 [AFK Safe]
+    Blox Fruits — Chest Farm v2.1 [AFK Safe]
     ------------------------------------------------------------
-    Исправления относительно первой версии:
-      * UI строится через gethui() с фолбэком в CoreGui / PlayerGui
-        и создаётся внутри pcall — скрипт больше не умирает на экранах
-        без доступа к CoreGui.
-      * Анти-АФК: попытка отключить Idled-обработчики (Disable, иначе
-        Disconnect) в отдельном pcall, VirtualUser — в другом pcall,
-        чтобы одна ошибка не ломала всё остальное.
-      * Защита от двойного запуска движка (engineId-токен), отмена
-        твина при выключении и при закрытии окна.
-      * Кэш сундуков (обновляется раз в CONFIG.chestCacheTtl секунд
-        вместо GetDescendants() каждые 0.4 с).
-      * Проверка направления твина: персонаж поворачивается ровно,
-        а не копирует поворот сундука.
-      * Новый UI: карточка с градиентной обводкой, тумблер с анимацией,
-        статус, счётчики, прогресс-бар, перетаскивание за шапку,
-        закрытие по «×», вкл/выкл по RightShift.
+    Что нового в этой версии:
+      * Ползунок скорости в интерфейсе (20–600 studs/s, шаг 5).
+        Значение читается каждый кадр, поэтому применяется мгновенно,
+        в том числе прямо посреди полёта.
+      * Полёт переписан с TweenService на пошаговое перемещение HRP:
+        плавный разгон и торможение, шаг по dt кадра — персонажа
+        больше не откидывает физикой.
+      * HRP якорится на время полёта (anchorWhileFlying), сбрасываются
+        скорости сборки, Humanoid ставится в PlatformStand.
+      * Остальное из v2: gethui()-фолбэк, анти-АФК, engineId-токен,
+        кэш сундуков, счётчики, прогресс-бар, RightShift, «×».
 
     ВАЖНО: координаты островов — те же магические числа, что и в
-    исходнике. Если они неверные, персонаж улетит в океан. Проверь
-    перед первым запуском (например, встань на остров и посмотри
-    позицию в консоли экзекутора).
+    исходнике. Если они неверные, персонаж улетит в океан.
 ]]
 
 local Players = game:GetService("Players")
@@ -35,7 +28,14 @@ local Player = Players.LocalPlayer
 
 -- ===== Конфиг =====
 local CONFIG = {
-    speed = 300,            -- studs/s, скорость перелёта между точками
+    speed = 120,            -- стартовая скорость полёта (регулируется ползунком)
+    speedMin = 20,          -- нижняя граница ползунка
+    speedMax = 600,         -- верхняя граница ползунка
+    speedStep = 5,          -- шаг ползунка
+    accel = 260,            -- ускорение/торможение, studs/s^2 (мягкий старт и стоп)
+    minSpeed = 8,           -- минимальная скорость на торможении
+    arriveEpsilon = 2.5,    -- дистанция, считающаяся прибытием
+    anchorWhileFlying = true, -- якорить HRP в полёте, чтобы физика не откидывала
     searchRadius = 1600,    -- радиус поиска сундуков от персонажа
     idleTimeout = 4,        -- сек без новых сундуков -> следующий остров
     chestWait = 0.18,       -- пауза у сундука (игра открывает касанием)
@@ -130,6 +130,15 @@ local function accentGradient()
     })
 end
 
+local State = {
+    farming = false,
+    engineId = 0,
+    visited = {},
+    chests = 0,
+    islandIndex = 0,
+    speed = CONFIG.speed,
+}
+
 -- ===== GUI =====
 local ScreenGui = new("ScreenGui", {
     Name = "ChestFarmUI",
@@ -143,7 +152,7 @@ end
 ScreenGui.Parent = guiParent
 
 local Card = new("Frame", {
-    Size = UDim2.fromOffset(276, 176),
+    Size = UDim2.fromOffset(276, 212),
     Position = UDim2.new(0.06, 0, 0.22, 0),
     BackgroundColor3 = Color3.fromRGB(17, 17, 24),
     BorderSizePixel = 0,
@@ -288,9 +297,106 @@ local StateText = new("TextLabel", {
     Parent = Card,
 })
 
+-- Регулятор скорости
+new("TextLabel", {
+    Position = UDim2.fromOffset(14, 80),
+    Size = UDim2.fromOffset(80, 14),
+    BackgroundTransparency = 1,
+    Text = "Speed",
+    TextColor3 = Color3.fromRGB(120, 120, 145),
+    TextSize = 10,
+    Font = Enum.Font.Gotham,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Parent = Card,
+})
+local SpeedValue = new("TextLabel", {
+    Position = UDim2.new(1, -150, 0, 80),
+    Size = UDim2.fromOffset(136, 14),
+    BackgroundTransparency = 1,
+    Text = string.format("%d studs/s", State.speed),
+    TextColor3 = Color3.fromRGB(0, 220, 165),
+    TextSize = 11,
+    Font = Enum.Font.GothamBold,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    Parent = Card,
+})
+local SliderHit = new("TextButton", {
+    Size = UDim2.new(1, -28, 0, 22),
+    Position = UDim2.fromOffset(14, 94),
+    BackgroundTransparency = 1,
+    Text = "",
+    AutoButtonColor = false,
+    Parent = Card,
+})
+local SliderTrack = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 6),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    AnchorPoint = Vector2.new(0, 0.5),
+    BackgroundColor3 = Color3.fromRGB(34, 34, 46),
+    BorderSizePixel = 0,
+    Parent = SliderHit,
+})
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, SliderTrack)
+local SliderFill = new("Frame", {
+    Size = UDim2.new(0, 0, 1, 0),
+    BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+    BorderSizePixel = 0,
+    Parent = SliderTrack,
+})
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, SliderFill)
+new("UIGradient", { Color = accentGradient() }, SliderFill)
+local SliderKnob = new("Frame", {
+    Size = UDim2.fromOffset(14, 14),
+    Position = UDim2.new(0, 0, 0.5, 0),
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    BackgroundColor3 = Color3.fromRGB(245, 245, 255),
+    BorderSizePixel = 0,
+    Parent = SliderHit,
+})
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, SliderKnob)
+
+do
+    local function paint(f)
+        SliderFill.Size = UDim2.new(f, 0, 1, 0)
+        SliderKnob.Position = UDim2.new(f, 0, 0.5, 0)
+        SpeedValue.Text = string.format("%d studs/s", State.speed)
+    end
+
+    local function setSpeedFromX(x)
+        local absX = SliderHit.AbsolutePosition.X
+        local width = math.max(SliderHit.AbsoluteSize.X, 1)
+        local frac = math.clamp((x - absX) / width, 0, 1)
+        local raw = CONFIG.speedMin + frac * (CONFIG.speedMax - CONFIG.speedMin)
+        local value = math.floor(raw / CONFIG.speedStep + 0.5) * CONFIG.speedStep
+        value = math.clamp(value, CONFIG.speedMin, CONFIG.speedMax)
+        State.speed = value
+        paint((value - CONFIG.speedMin) / (CONFIG.speedMax - CONFIG.speedMin))
+    end
+
+    paint((State.speed - CONFIG.speedMin) / (CONFIG.speedMax - CONFIG.speedMin))
+
+    local sliding = false
+    SliderHit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            sliding = true
+            setSpeedFromX(input.Position.X)
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    sliding = false
+                end
+            end)
+        end
+    end)
+    SliderHit.InputChanged:Connect(function(input)
+        if sliding and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            setSpeedFromX(input.Position.X)
+        end
+    end)
+end
+
 -- Статус
 local StatusLabel = new("TextLabel", {
-    Position = UDim2.fromOffset(14, 82),
+    Position = UDim2.fromOffset(14, 118),
     Size = UDim2.new(1, -28, 0, 14),
     BackgroundTransparency = 1,
     Text = "Idle",
@@ -306,7 +412,7 @@ local StatusLabel = new("TextLabel", {
 local function makeStatBox(x, title)
     local box = new("Frame", {
         Size = UDim2.fromOffset(118, 34),
-        Position = UDim2.fromOffset(x, 102),
+        Position = UDim2.fromOffset(x, 138),
         BackgroundColor3 = Color3.fromRGB(26, 26, 36),
         BorderSizePixel = 0,
         Parent = Card,
@@ -342,7 +448,7 @@ local IslandValue = makeStatBox(144, "Island")
 -- Прогресс-бар
 local ProgressTrack = new("Frame", {
     Size = UDim2.new(1, -28, 0, 5),
-    Position = UDim2.fromOffset(14, 144),
+    Position = UDim2.fromOffset(14, 180),
     BackgroundColor3 = Color3.fromRGB(30, 30, 42),
     BorderSizePixel = 0,
     Parent = Card,
@@ -358,7 +464,7 @@ new("UICorner", { CornerRadius = UDim.new(1, 0) }, ProgressFill)
 new("UIGradient", { Color = accentGradient() }, ProgressFill)
 
 new("TextLabel", {
-    Position = UDim2.fromOffset(14, 154),
+    Position = UDim2.fromOffset(14, 190),
     Size = UDim2.new(1, -28, 0, 12),
     BackgroundTransparency = 1,
     Text = "RightShift — toggle · drag header to move",
@@ -393,15 +499,6 @@ do
 end
 
 -- ===== Логика =====
-local State = {
-    farming = false,
-    engineId = 0,
-    visited = {},
-    chests = 0,
-    islandIndex = 0,
-    tween = nil,
-}
-
 local function setStatus(text)
     if StatusLabel.Text ~= text then
         StatusLabel.Text = text
@@ -425,48 +522,79 @@ local function applyToggleVisuals(on)
     StateText.TextColor3 = on and Color3.fromRGB(0, 220, 165) or Color3.fromRGB(130, 130, 150)
 end
 
-local function cancelTween()
-    if State.tween then
-        pcall(function() State.tween:Cancel() end)
-        State.tween = nil
-    end
-end
-
-local function smoothMove(targetCFrame, token)
+-- Полёт: пошаговое перемещение HRP вместо TweenService.
+-- Скорость читается из State.speed каждый кадр, поэтому ползунок
+-- действует мгновенно, в том числе посреди полёта.
+-- HRP якорится и Humanoid ставится в PlatformStand, чтобы физика
+-- не откидывала персонажа.
+local function smoothMove(targetPos, token)
     local char = Player.Character
     local hrp = char and char:FindFirstChild("HumanoidRootPart")
     if not hrp then return false end
-    local distance = (hrp.Position - targetCFrame.Position).Magnitude
-    if distance < 2 then return true end
 
-    cancelTween()
-    local tween = TweenService:Create(hrp, TweenInfo.new(distance / CONFIG.speed, Enum.EasingStyle.Linear), { CFrame = targetCFrame })
-    State.tween = tween
-    tween:Play()
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    local wasAnchored = hrp.Anchored
+    local wasPlatformStand = humanoid and humanoid.PlatformStand or false
 
-    local done, connection
-    connection = tween.Completed:Connect(function()
-        done = true
-        if connection then connection:Disconnect() end
-    end)
-
-    while not done do
-        if not State.farming or State.engineId ~= token then
-            if connection then connection:Disconnect() end
-            return false
-        end
-        if not hrp.Parent then
-            if connection then connection:Disconnect() end
-            cancelTween()
-            return false
-        end
-        task.wait(0.05)
+    if CONFIG.anchorWhileFlying then
+        pcall(function()
+            hrp.Anchored = true
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end
+    if humanoid then
+        pcall(function() humanoid.PlatformStand = true end)
     end
 
-    if State.tween == tween then
-        State.tween = nil
+    local rotation = hrp.CFrame - hrp.CFrame.Position
+    local currentSpeed = 0
+    local arrived = false
+
+    while true do
+        if not State.farming or State.engineId ~= token then break end
+        if not hrp.Parent then break end
+
+        local dt = math.min(task.wait(), 0.1)
+        local pos = hrp.Position
+        local delta = targetPos - pos
+        local dist = delta.Magnitude
+
+        if dist <= CONFIG.arriveEpsilon then
+            arrived = true
+            break
+        end
+
+        local targetSpeed = State.speed
+        local brakeDist = (targetSpeed * targetSpeed) / (2 * CONFIG.accel)
+        if dist < brakeDist then
+            targetSpeed = math.max(CONFIG.minSpeed, math.sqrt(2 * CONFIG.accel * dist))
+        end
+
+        if currentSpeed < targetSpeed then
+            currentSpeed = math.min(targetSpeed, currentSpeed + CONFIG.accel * dt)
+        else
+            currentSpeed = targetSpeed
+        end
+
+        local step = math.min(currentSpeed * dt, dist)
+        hrp.CFrame = CFrame.new(pos + delta.Unit * step) * rotation
     end
-    return true
+
+    if hrp.Parent then
+        if CONFIG.anchorWhileFlying then
+            pcall(function()
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                hrp.Anchored = wasAnchored
+            end)
+        end
+        if humanoid then
+            pcall(function() humanoid.PlatformStand = wasPlatformStand end)
+        end
+    end
+
+    return arrived
 end
 
 -- Кэш сундуков
@@ -537,7 +665,7 @@ local function startEngine()
                 updateStats()
                 setStatus("Traveling · " .. island.name)
 
-                if not smoothMove(CFrame.new(island.pos + Vector3.new(0, 40, 0)), token) then break end
+                if not smoothMove(island.pos + Vector3.new(0, 40, 0), token) then break end
 
                 setStatus("Scanning · " .. island.name)
                 local idleSince = os.clock()
@@ -550,7 +678,7 @@ local function startEngine()
                     if chest then
                         State.visited[chest.key] = true
                         setStatus(string.format("Looting chest #%d · %s", State.chests + 1, island.name))
-                        local reached = smoothMove(CFrame.new(chest.part.Position + Vector3.new(0, 2, 0)), token)
+                        local reached = smoothMove(chest.part.Position + Vector3.new(0, 2, 0), token)
                         if not reached then break end
                         task.wait(CONFIG.chestWait)
                         State.chests += 1
@@ -571,7 +699,6 @@ local function startEngine()
         end
 
         if State.engineId == token then
-            cancelTween()
             State.islandIndex = 0
             updateStats()
             setStatus("Idle")
@@ -588,7 +715,6 @@ local function setFarming(on)
         startEngine()
     else
         State.engineId += 1
-        cancelTween()
         State.islandIndex = 0
         updateStats()
         setStatus("Idle")
@@ -603,7 +729,6 @@ end)
 CloseButton.MouseButton1Click:Connect(function()
     State.farming = false
     State.engineId += 1
-    cancelTween()
     pcall(function() ScreenGui:Destroy() end)
 end)
 
