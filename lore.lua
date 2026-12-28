@@ -182,6 +182,11 @@ loadBtn.MouseButton1Click:Connect(function()
             src = src:gsub(
                 'else%s+game:GetService%("Players"%)%.LocalPlayer:Kick%("Do not Support, Please wait%.%.%."%)',
                 'else World1 = true')
+            -- fix2: в новых местах Blox Fruits нет PlayerScripts.CombatFramework — не падаем на top-level require
+            local needle = 'CombatFrameworkR = require(game:GetService("Players").LocalPlayer.PlayerScripts.CombatFramework)\ny = debug.getupvalues(CombatFrameworkR)[2]'
+            local repl = 'local _cf = game:GetService("Players").LocalPlayer.PlayerScripts:FindFirstChild("CombatFramework")\nif _cf then CombatFrameworkR = require(_cf); y = debug.getupvalues(CombatFrameworkR)[2] end'
+            local a, b = string.find(src, needle, 1, true)
+            if a then src = string.sub(src, 1, a - 1) .. repl .. string.sub(src, b + 1) end
             loadstring(src)()
         end)
         loading = false
@@ -191,7 +196,7 @@ loadBtn.MouseButton1Click:Connect(function()
             setStatus("✔ LORE загружен — управление в его окне", COL.green)
             refresh()
         else
-            setStatus("✖ Ошибка: " .. tostring(err):sub(1, 44), COL.red)
+            setStatus("✖ Ошибка: " .. tostring(err):sub(1, 110), COL.red)
         end
     end)
 end)
