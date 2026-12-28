@@ -142,7 +142,13 @@ getgenv().config = {
     safeHealth = math.max(100, math.floor(maxHp * 0.60)),
 
     attackSpeed = 0.001,
-    useSkill = true,
+    -- [melee] what KillAura auto-equips: "Melee" = fighting style (Black Leg /
+    -- Electro / Fishman Karate / Godhuman / Sanguine Art ...),
+    -- "Blox Fruit" = fruit (old behaviour), "Sword", "Gun",
+    -- or "any" = do not auto-equip, use whatever is in your hand
+    attackTool = "Melee",
+    -- Gas-Gas skill spam (F / X keys) - not needed for melee
+    useSkill = false,
     trans = false,
     bpsit = true,
     belowMode = false,
