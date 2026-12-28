@@ -1282,6 +1282,11 @@ getgenv().config = getgenv().config or getgenv().tmconfig or {team = "Pirates", 
 getgenv().config.speedcf = 1e-09
 -- [patch] force normal mode: mode 2/3 = "die & respawn" self-kill loop
 getgenv().config.mode = 1
+-- [patch] tool that KillAura auto-equips: "Melee" (fighting style), "Blox Fruit", "Sword", "Gun", or "any" = keep equipped
+local attackToolTip = tostring((getgenv().config or {}).attackTool or "Melee")
+if attackToolTip == "any" then
+    attackToolTip = ""
+end
 
 local function isDefaultAutoEatFruit(v327)
     if type(v327) ~= "string" or v327 == "" then
@@ -4588,9 +4593,9 @@ if v653 then
                             if v1076 then
                                 local v1077 = v1075:FindFirstChildOfClass("Tool")
 
-                                if not (v1077 and v1077.ToolTip == "Blox Fruit") then
+                                if attackToolTip ~= "" and not (v1077 and v1077.ToolTip == attackToolTip) then
                                     for v1078, v1079 in pairs(v1076:GetChildren()) do
-                                        if v1079:IsA("Tool") and v1079.ToolTip == "Blox Fruit" then
+                                        if v1079:IsA("Tool") and v1079.ToolTip == attackToolTip then
                                             local v1080 = v1075:FindFirstChild("Humanoid")
 
                                             if v1080 then
@@ -7591,9 +7596,9 @@ spawn(function()
                 if v1632 then
                     local v1633 = v1631:FindFirstChildOfClass("Tool")
 
-                    if not (v1633 and v1633.ToolTip == "Blox Fruit") then
+                    if attackToolTip ~= "" and not (v1633 and v1633.ToolTip == attackToolTip) then
                         for v1634, v1635 in pairs(v1632:GetChildren()) do
-                            if v1635:IsA("Tool") and v1635.ToolTip == "Blox Fruit" then
+                            if v1635:IsA("Tool") and v1635.ToolTip == attackToolTip then
                                 local v1636 = v1631:FindFirstChild("Humanoid")
 
                                 if v1636 then
